@@ -1,10 +1,16 @@
 import Combine
 import Foundation
 
-typealias AliceAPIClientFactory = @MainActor (AppAPIMode, String) throws -> AliceAPIClienting
+typealias AliceAPIClientFactory = @MainActor (AppAPIMode, String, String?) throws -> AliceAPIClienting
+
+enum BackendLLMProvider: String, CaseIterable, Identifiable {
+    case deepseek, openai, qwen, custom
+    var id: String { rawValue }
+}
 
 @MainActor
 final class ChatViewModel: ObservableObject {
+    let memoryManagement = MemoryManagementViewModel()
     @Published private(set) var personas: [CompanionPersona]
     @Published private(set) var selectedPersona: CompanionPersona
     @Published private(set) var messages: [ChatMessage]
@@ -21,6 +27,12 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var healthStatus: BackendHealthStatus
     @Published private(set) var activeBodyPart: BodyPart?
     @Published var avatarRendererPreference: AvatarRendererPreference
+    // Access credentials only live in this ViewModel, never in settings storage.
+    @Published var backendAccessToken = "" { didSet { if oldValue != backendAccessToken { resetConnection() } } }
+    @Published var backendProvider: BackendLLMProvider = .deepseek { didSet { if oldValue != backendProvider { invalidateContext(preserveMemoryManagement: true) } } }
+    @Published var backendModel = "" { didSet { if oldValue != backendModel { invalidateContext(preserveMemoryManagement: true) } } }
+    @Published private(set) var backendDialogueMode: String?
+    @Published private(set) var backendMemoryEvent: DialogueMemoryEvent?
     @Published var voiceOutputEnabled: Bool {
         didSet {
             settingsStore.voiceOutputEnabled = voiceOutputEnabled
@@ -29,6 +41,7 @@ final class ChatViewModel: ObservableObject {
                     ttsStatus = .notRequested
                 }
             } else {
+                voiceRevision = UUID()
                 voiceOutput.stop()
                 ttsStatus = .disabled
                 if avatarState == .speaking {
@@ -40,13 +53,16 @@ final class ChatViewModel: ObservableObject {
 
     @Published var memoryEnabled: Bool {
         didSet {
+            guard oldValue != memoryEnabled else { return }
+            invalidateContext()
             settingsStore.memoryEnabled = memoryEnabled
-            memoryState = .empty(sessionId: settingsStore.sessionId, avatarId: selectedPersona.avatarId, used: memoryEnabled)
+            resetMemorySummary(session: sessionId)
         }
     }
 
     @Published var apiMode: AppAPIMode {
         didSet {
+            if oldValue != apiMode { clearConnectionAccess() }
             settingsStore.apiMode = apiMode
             healthStatus = apiMode == .mock ? .available : .unknown
         }
@@ -54,7 +70,9 @@ final class ChatViewModel: ObservableObject {
 
     @Published var backendBaseURL: String {
         didSet {
+            if oldValue != backendBaseURL { clearConnectionAccess() }
             settingsStore.backendBaseURL = backendBaseURL
+            if AppSettingsStore.containsSensitiveURLComponents(backendBaseURL) { backendBaseURL = "" }
             if apiMode.usesBackend {
                 healthStatus = .unknown
             }
@@ -87,10 +105,19 @@ final class ChatViewModel: ObservableObject {
     }
 
     var currentBackendBaseURLDisplay: String {
-        AppSettingsStore.effectiveBackendBaseURLString(mode: apiMode, lanBaseURL: backendBaseURL) ?? "Mock contract"
+        AppSettingsStore.effectiveBackendBaseURLString(mode: apiMode, lanBaseURL: backendBaseURL)
+            ?? (apiMode.usesBackend ? "Backend URL required" : "Mock contract")
     }
 
     var contractStateLabel: String {
+        if apiMode.usesBackend {
+            if backendDialogueMode == "llm_fallback_stub" || (companionState.isMock == true && backendDialogueMode != "llm_stub") {
+                return "backend fallback (stub)"
+            }
+            if backendDialogueMode == "llm_stub" {
+                return "backend stub"
+            }
+        }
         if companionState.isMock == true {
             return "mock contract"
         }
@@ -108,6 +135,9 @@ final class ChatViewModel: ObservableObject {
         let status = companionState.memoryStatus ?? MemoryStatus(memory: memoryState)
         guard status.used, memoryEnabled else {
             return "disabled"
+        }
+        if memoryState.longTerm == nil, let event = backendMemoryEvent {
+            return event.badge
         }
         return "\(status.longTermCount) remembered"
     }
@@ -129,11 +159,30 @@ final class ChatViewModel: ObservableObject {
     private let apiClientFactory: AliceAPIClientFactory
     private let voiceOutput: VoiceOutputing
     private var lastUserMessage: String?
+    private var dialogueRevision = UUID()
+    private var healthRevision = UUID()
+    private var idleRevision = UUID()
+    private var voiceRevision = UUID()
+    private var sendTask: Task<Void, Never>?
+    private var healthTask: Task<Void, Never>?
+    private var idleTask: Task<Void, Never>?
+    private var memoryUpdates: AnyCancellable?
+    private var sessionUpdates: AnyCancellable?
+    @Published private var isActive = true
+    private var isMemoryManagementOpen = false
+
+    var canSendDraft: Bool {
+        isActive && !memoryManagement.isMutating && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canRegenerateReply: Bool { isActive && !isSending && !memoryManagement.isMutating && lastUserMessage != nil }
+    private let idleDelayNanoseconds: UInt64
 
     init(
         settingsStore: AppSettingsStore? = nil,
         apiClientFactory: @escaping AliceAPIClientFactory = ChatViewModel.defaultAPIClientFactory,
-        voiceOutput: VoiceOutputing? = nil
+        voiceOutput: VoiceOutputing? = nil,
+        idleDelayNanoseconds: UInt64 = 900_000_000
     ) {
         let resolvedSettingsStore = settingsStore ?? AppSettingsStore()
         let resolvedPersona = CompanionPersona.find(avatarId: resolvedSettingsStore.selectedAvatarId)
@@ -149,6 +198,7 @@ final class ChatViewModel: ObservableObject {
         self.settingsStore = resolvedSettingsStore
         self.apiClientFactory = apiClientFactory
         self.voiceOutput = voiceOutput ?? AVSpeechVoiceOutput()
+        self.idleDelayNanoseconds = idleDelayNanoseconds
         personas = CompanionPersona.all
         selectedPersona = resolvedPersona
         draft = ""
@@ -183,10 +233,19 @@ final class ChatViewModel: ObservableObject {
                 affect: resolvedAffect
             )
         ]
+        memoryUpdates = memoryManagement.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        sessionUpdates = resolvedSettingsStore.$sessionId.removeDuplicates().dropFirst().sink { [weak self] session in
+            guard let self else { return }
+            self.invalidateContext()
+            self.resetMemorySummary(session: session)
+        }
     }
 
     func selectPersona(_ persona: CompanionPersona) {
         guard persona != selectedPersona else { return }
+        invalidateContext()
         selectedPersona = persona
         settingsStore.selectPersona(persona)
         currentAffect = Affect.default(for: persona)
@@ -214,23 +273,98 @@ final class ChatViewModel: ObservableObject {
         )
     }
 
+    deinit {
+        sendTask?.cancel()
+        healthTask?.cancel()
+        idleTask?.cancel()
+    }
+
     func sendDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isSending else { return }
+        guard canSendDraft else { return }
         draft = ""
-        Task {
-            await send(text)
-        }
+        beginSend(text)
     }
 
     func regenerateLastReply() {
-        guard let lastUserMessage, !isSending else { return }
-        Task {
-            await send(lastUserMessage, markAsRegenerate: true)
+        guard canRegenerateReply, let lastUserMessage else { return }
+        beginSend(lastUserMessage, markAsRegenerate: true)
+    }
+
+    // Background/disappearance cancels work; foreground never resends automatically.
+    func setActive(_ active: Bool) {
+        guard isActive != active else { return }
+        isActive = active
+        if !active {
+            cancelPendingWork()
+        } else if isMemoryManagementOpen {
+            restoreMemoryManagementAfterForeground()
         }
     }
 
+    private func cancelIdleReturn() {
+        idleRevision = UUID()
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func clearConnectionAccess() {
+        if backendAccessToken.isEmpty { resetConnection() }
+        else { backendAccessToken = "" } // didSet resets the connection.
+    }
+
+    private func resetConnection() {
+        invalidateContext()
+        resetMemorySummary(session: sessionId)
+        healthStatus = apiMode == .mock ? .available : .unknown
+        // NOTE: 切离 Mock 或重置连接时清除旧 isMock 标记，避免未发后端请求前误显 backend fallback。
+        companionState = CompanionState(
+            status: apiMode == .mock ? "mock" : "",
+            emotion: companionState.emotion ?? currentAffect.emotion,
+            tone: companionState.tone ?? currentAffect.tone,
+            avatarState: avatarState,
+            memoryStatus: companionState.memoryStatus ?? MemoryStatus(memory: memoryState),
+            isMock: apiMode == .mock ? true : nil
+        )
+    }
+
+    private func resetMemorySummary(session: String) {
+        memoryState = .empty(sessionId: session, avatarId: selectedPersona.avatarId, used: memoryEnabled)
+        companionState.memoryStatus = MemoryStatus(memory: memoryState)
+    }
+
+    private func invalidateContext(preserveMemoryManagement: Bool = false) {
+        // Only a successful reply in the current context can be regenerated.
+        // Keep the visible transcript independent of this replay permission.
+        lastUserMessage = nil
+        cancelPendingWork(preserveMemoryManagement: preserveMemoryManagement)
+    }
+
+    private func cancelPendingWork(preserveMemoryManagement: Bool = false) {
+        if !preserveMemoryManagement { memoryManagement.invalidate() }
+        dialogueRevision = UUID()
+        healthRevision = UUID()
+        sendTask?.cancel()
+        sendTask = nil
+        healthTask?.cancel()
+        healthTask = nil
+        cancelIdleReturn()
+        voiceOutput.stop()
+        isSending = false
+        backendDialogueMode = nil
+        backendMemoryEvent = nil
+        ttsStatus = voiceOutputEnabled ? .notRequested : .disabled
+        if healthStatus == .checking { healthStatus = apiMode == .mock ? .available : .unknown }
+        setAvatarPlaybackState(.idle, source: "ios_cancelled")
+    }
+
+    private func accepts(_ revision: UUID) -> Bool {
+        isActive && revision == dialogueRevision && !Task.isCancelled
+    }
+
     func triggerBodyPart(_ bodyPart: BodyPart) {
+        guard isActive else { return }
+        cancelPendingWork(preserveMemoryManagement: true)
         activeBodyPart = bodyPart
         avatarState = AvatarStateReducer.reduce(current: avatarState, event: .userTappedBodyPart(bodyPart))
         currentAffect = Affect(
@@ -250,6 +384,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     func clearLocalTranscript() {
+        invalidateContext()
         messages = [
             ChatMessage(
                 role: .assistant,
@@ -258,7 +393,6 @@ final class ChatViewModel: ObservableObject {
                 affect: currentAffect
             )
         ]
-        lastUserMessage = nil
         errorMessage = nil
         avatarState = .idle
         activeBodyPart = nil
@@ -267,29 +401,33 @@ final class ChatViewModel: ObservableObject {
     }
 
     func checkBackendHealth() {
-        Task {
-            await runHealthCheck()
-        }
-    }
-
-    private func runHealthCheck() async {
-        guard apiMode.usesBackend else {
-            healthStatus = .available
-            return
-        }
-
+        guard isActive else { return }
+        healthTask?.cancel()
+        let revision = UUID()
+        healthRevision = revision
+        guard apiMode.usesBackend else { healthStatus = .available; return }
         healthStatus = .checking
         do {
-            let ok = try await makeAPIClient().health()
-            healthStatus = ok ? .available : .unavailable("Health check failed.")
-        } catch {
-            healthStatus = .unavailable(error.localizedDescription)
-        }
+            let client = try makeAPIClient()
+            healthTask = Task { [weak self] in
+                guard self?.healthRevision == revision, !Task.isCancelled else { return }
+                do {
+                    let ok = try await client.health()
+                    guard let self, self.isActive, self.healthRevision == revision, !Task.isCancelled else { return }
+                    self.healthStatus = ok ? .available : .unavailable("Health check failed.")
+                    self.healthTask = nil
+                } catch {
+                    guard let self, self.isActive, self.healthRevision == revision, !Task.isCancelled else { return }
+                    self.healthStatus = .unavailable(self.safeErrorMessage(error))
+                    self.healthTask = nil
+                }
+            }
+        } catch { healthStatus = .unavailable(safeErrorMessage(error)) }
     }
 
-    private func send(_ text: String, markAsRegenerate: Bool = false) async {
-        guard !isSending else { return }
-
+    private func beginSend(_ text: String, markAsRegenerate: Bool = false) {
+        invalidateContext(preserveMemoryManagement: true)
+        let revision = dialogueRevision
         isSending = true
         errorMessage = nil
         activeBodyPart = nil
@@ -310,55 +448,65 @@ final class ChatViewModel: ObservableObject {
             message: text,
             sessionId: sessionId,
             avatarId: selectedPersona.avatarId,
+            provider: backendProvider.rawValue,
+            model: backendModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            turnId: UUID().uuidString.lowercased(),
             options: .mvpDefaults(avatarId: selectedPersona.avatarId, memoryEnabled: memoryEnabled)
         )
 
         do {
-            let response = try await makeAPIClient().sendDialogue(request)
-            await completeDialogueResponse(response, userText: text)
-        } catch {
-            if apiMode.usesBackend {
-                await applyRemoteFallback(for: request, userText: text, error: error)
-            } else {
-                applyDialogueError(error)
+            let client = try makeAPIClient()
+            sendTask = Task { [weak self] in
+                guard self?.accepts(revision) == true else { return }
+                do {
+                    let response = try await client.sendDialogue(request)
+                    guard let self, self.accepts(revision) else { return }
+                    let shouldSpeak = self.shouldPlayLocalVoice(for: response)
+                    self.applyDialogueResponse(response, userText: text, scheduleIdle: !shouldSpeak)
+                    self.isSending = false
+                    if shouldSpeak { await self.playLocalVoice(for: response, revision: revision) }
+                    guard self.accepts(revision) else { return }
+                    self.sendTask = nil
+                } catch {
+                    guard let self, self.accepts(revision) else { return }
+                    self.applyDialogueError(error)
+                    self.isSending = false
+                    self.sendTask = nil
+                }
             }
-        }
-
-        if isSending {
-            isSending = false
-        }
-    }
-
-    private func applyRemoteFallback(for request: DialogueRequest, userText: String, error: Error) async {
-        healthStatus = .unavailable(error.localizedDescription)
-        do {
-            let fallback = try await makeAPIClient(mode: .mock).sendDialogue(request)
-            errorMessage = "Remote 不可用，已回退 Mock：\(error.localizedDescription)"
-            await completeDialogueResponse(fallback, userText: userText)
         } catch {
             applyDialogueError(error)
-        }
-    }
-
-    private func completeDialogueResponse(_ response: DialogueResponse, userText: String) async {
-        let shouldSpeak = shouldPlayLocalVoice(for: response)
-        applyDialogueResponse(response, userText: userText, scheduleIdle: !shouldSpeak)
-        isSending = false
-        if shouldSpeak {
-            await playLocalVoice(for: response)
+            isSending = false
         }
     }
 
     private func applyDialogueResponse(_ response: DialogueResponse, userText: String, scheduleIdle: Bool = true) {
         currentAffect = response.affect
         memoryState = response.memory
-        companionState = response.companionState
-        avatarDirective = response.avatarDirective
+        backendMemoryEvent = response.memoryEvent
+        backendDialogueMode = response.meta.mode
+        var directive = response.avatarDirective
+        var companion = response.companionState
+        if !voiceOutputEnabled {
+            // Text-only replies can still convey emotion without activating
+            // the waveform or Rive speaking input from a server hint.
+            if directive.state == .speaking { directive.state = .reacting }
+            if directive.motionSlot == .speaking { directive.motionSlot = .chat }
+            directive.lipSync = nil
+            if companion.avatarState == .speaking { companion.avatarState = directive.state }
+        }
+        companionState = companion
+        avatarDirective = directive
         ttsStatus = voiceOutputEnabled ? response.ttsStatus : .disabled
-        avatarState = AvatarStateReducer.state(for: response.avatarDirective, affect: response.affect)
-        interactionNote = response.avatarDirective.motionSlot.rawValue
-        if apiMode.usesBackend, response.companionState.isMock != true {
+        avatarState = AvatarStateReducer.state(for: directive, affect: response.affect)
+        interactionNote = directive.motionSlot.rawValue
+        if apiMode.usesBackend {
             healthStatus = .available
+            if response.meta.isStubResponse {
+                errorMessage = response.meta.mode == "llm_fallback_stub"
+                    ? "后端已降级为 Stub，本次回复不来自真实模型。"
+                    : "后端返回 Stub，本次回复不来自真实模型。"
+            }
         }
         messages.append(
             ChatMessage(
@@ -375,8 +523,10 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func applyDialogueError(_ error: Error) {
-        let message = error.localizedDescription
+        let message = safeErrorMessage(error)
         errorMessage = message
+        backendDialogueMode = nil
+        if apiMode.usesBackend { healthStatus = .unavailable(message) }
         avatarState = AvatarStateReducer.reduce(current: avatarState, event: .apiError(message))
         currentAffect = Affect(
             emotion: .apologetic,
@@ -398,8 +548,8 @@ final class ChatViewModel: ObservableObject {
         ttsStatus = voiceOutputEnabled ? .notRequested : .disabled
         messages.append(
             ChatMessage(
-                role: .assistant,
-                text: "抱歉，本地对话链路遇到问题：\(message)",
+                role: .system,
+                text: "对话失败：\(message)",
                 personaName: selectedPersona.name,
                 affect: currentAffect
             )
@@ -411,32 +561,38 @@ final class ChatViewModel: ObservableObject {
         voiceOutputEnabled && !response.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func playLocalVoice(for response: DialogueResponse) async {
+    private func playLocalVoice(for response: DialogueResponse, revision: UUID) async {
+        let playbackRevision = UUID()
+        voiceRevision = playbackRevision
         let voiceName = response.affect.voice.style
+        let requestedReturn = response.avatarDirective.returnTo ?? .idle
+        let returnState: AvatarState = requestedReturn == .speaking ? .idle : requestedReturn
         ttsStatus = .localSpeech(status: "speaking", voice: voiceName)
         setAvatarPlaybackState(
             .speaking,
             intensity: max(response.avatarDirective.intensity, 0.45),
-            returnTo: response.avatarDirective.returnTo ?? .idle,
+            returnTo: returnState,
             source: "ios_avspeech"
         )
 
         do {
             try await voiceOutput.speak(response.reply, voice: response.affect.voice, persona: selectedPersona)
+            guard accepts(revision), voiceRevision == playbackRevision else { return }
             guard voiceOutputEnabled else {
                 ttsStatus = .disabled
                 return
             }
             ttsStatus = .localSpeech(status: "completed", voice: voiceName)
         } catch is CancellationError {
+            guard accepts(revision), voiceRevision == playbackRevision else { return }
             ttsStatus = voiceOutputEnabled ? .notRequested : .disabled
         } catch {
+            guard accepts(revision), voiceRevision == playbackRevision else { return }
             errorMessage = "Voice Output 暂时不可用：\(error.localizedDescription)"
             ttsStatus = .localSpeech(status: "failed", voice: voiceName)
         }
 
-        guard voiceOutputEnabled else { return }
-        let returnState = response.avatarDirective.returnTo ?? .idle
+        guard accepts(revision), voiceRevision == playbackRevision, voiceOutputEnabled else { return }
         setAvatarPlaybackState(returnState, intensity: 0.2, source: "ios_avspeech_return")
     }
 
@@ -466,11 +622,61 @@ final class ChatViewModel: ObservableObject {
         )
     }
 
-    private func makeAPIClient(mode overrideMode: AppAPIMode? = nil) throws -> AliceAPIClienting {
-        try apiClientFactory(overrideMode ?? apiMode, backendBaseURL)
+    private func makeAPIClient() throws -> AliceAPIClienting {
+        let token = backendAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try apiClientFactory(apiMode, backendBaseURL, token.isEmpty ? nil : token)
     }
 
-    private static func defaultAPIClientFactory(mode: AppAPIMode, backendBaseURL: String) throws -> AliceAPIClienting {
+    func openMemoryManagement() {
+        isMemoryManagementOpen = true
+        guard isActive else { return }
+        guard apiMode.usesBackend else {
+            memoryManagement.open(client: nil, sessionID: sessionId, avatarID: selectedPersona.avatarId) { _ in }
+            return
+        }
+        do {
+            guard let client = try makeAPIClient() as? AliceMemoryClienting else {
+                memoryManagement.showConnectionError("当前连接客户端不支持记忆管理。")
+                return
+            }
+            memoryManagement.open(client: client, sessionID: sessionId, avatarID: selectedPersona.avatarId, onMutation: memoryMutationHandler)
+        } catch {
+            memoryManagement.showConnectionError("后端地址无效或未填写，请先在 Settings > Connection 中检查。")
+        }
+    }
+
+    private func restoreMemoryManagementAfterForeground() {
+        guard apiMode.usesBackend else {
+            memoryManagement.restoreClient(nil, sessionID: sessionId, avatarID: selectedPersona.avatarId, onMutation: memoryMutationHandler)
+            return
+        }
+        do {
+            let client = try makeAPIClient() as? AliceMemoryClienting
+            memoryManagement.restoreClient(client, sessionID: sessionId, avatarID: selectedPersona.avatarId, onMutation: memoryMutationHandler)
+        } catch {
+            memoryManagement.showConnectionError("后端地址无效或未填写，请先在 Settings > Connection 中检查。")
+        }
+    }
+
+    private var memoryMutationHandler: (MemoryMutationResult) -> Void {
+        { [weak self] result in
+            guard let self else { return }
+            if result.historyReset { self.invalidateContext(preserveMemoryManagement: true) }
+            // The management list is not model context. Preserve displayed chat,
+            // and reset context counters only after confirmed backend mutation.
+            self.memoryState.longTerm = LongTermMemory(used: result.longTerm.used, status: result.longTerm.status,
+                                                      count: result.longTerm.totalCount ?? result.longTerm.count, items: [])
+            if result.historyReset { self.memoryState.turnCount = 0 }
+            self.companionState.memoryStatus = MemoryStatus(memory: self.memoryState)
+        }
+    }
+
+    func closeMemoryManagement() {
+        isMemoryManagementOpen = false
+        memoryManagement.invalidate()
+    }
+
+    private static func defaultAPIClientFactory(mode: AppAPIMode, backendBaseURL: String, accessToken: String?) throws -> AliceAPIClienting {
         switch mode {
         case .mock:
             return AliceAPIClient(mode: .mock)
@@ -478,17 +684,25 @@ final class ChatViewModel: ObservableObject {
             guard let url = AppSettingsStore.effectiveBackendBaseURL(mode: mode, lanBaseURL: backendBaseURL) else {
                 throw AliceAPIError.invalidBackendURL
             }
-            return AliceAPIClient(mode: .remote(baseURL: url, authToken: nil))
+            return AliceAPIClient(mode: .remote(baseURL: url, authToken: accessToken))
         }
     }
 
+    private func safeErrorMessage(_ error: Error) -> String {
+        let token = backendAccessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return error.localizedDescription }
+        return error.localizedDescription.replacingOccurrences(of: token, with: "[redacted]")
+    }
+
     private func scheduleIdleReturn() {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 900_000_000)
-            guard let self, !self.isSending else { return }
-            self.avatarState = .idle
-            self.activeBodyPart = nil
-            self.interactionNote = "Avatar ready"
+        cancelIdleReturn()
+        let revision = dialogueRevision, idle = idleRevision, delay = idleDelayNanoseconds
+        idleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: delay) } catch { return }
+            guard let self, self.accepts(revision), self.idleRevision == idle,
+                  !self.isSending, self.ttsStatus.status != "speaking" else { return }
+            self.setAvatarPlaybackState(.idle, source: "ios_idle_return")
+            self.idleTask = nil
         }
     }
 }

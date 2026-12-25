@@ -52,6 +52,7 @@ private struct TopChromeBar: View {
                 Button("Regenerate") {
                     viewModel.regenerateLastReply()
                 }
+                .disabled(!viewModel.canRegenerateReply)
                 Button("Clear Chat", role: .destructive) {
                     viewModel.clearLocalTranscript()
                 }
@@ -216,7 +217,7 @@ private struct ChatTranscript: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(AliceTheme.primaryText)
                 .background(AliceTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                .disabled(viewModel.isSending)
+                .disabled(!viewModel.canRegenerateReply)
 
                 Button(role: .destructive) {
                     viewModel.clearLocalTranscript()
@@ -370,7 +371,8 @@ private struct ChatInputBar: View {
                     .background(sendColor, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
-            .disabled(viewModel.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isSending)
+            .accessibilityLabel(viewModel.isSending ? "发送新消息并替换当前请求" : "发送消息")
+            .disabled(!viewModel.canSendDraft)
         }
         .padding(.horizontal, AliceMetrics.outerPadding)
         .padding(.vertical, 12)
@@ -378,7 +380,7 @@ private struct ChatInputBar: View {
     }
 
     private var sendColor: Color {
-        viewModel.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? AliceTheme.secondaryText : AliceTheme.mint
+        viewModel.canSendDraft ? AliceTheme.mint : AliceTheme.secondaryText
     }
 }
 

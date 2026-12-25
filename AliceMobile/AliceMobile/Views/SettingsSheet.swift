@@ -22,8 +22,26 @@ struct SettingsSheet: View {
                             .keyboardType(.URL)
                     }
 
+                    if viewModel.apiMode.usesBackend {
+                        Picker("Provider", selection: $viewModel.backendProvider) {
+                            ForEach(BackendLLMProvider.allCases) { provider in
+                                Text(provider.rawValue).tag(provider)
+                            }
+                        }
+                        TextField("Model (backend default)", text: $viewModel.backendModel)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Backend access token", text: $viewModel.backendAccessToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Text("Access token stays in memory for this session and is cleared when the backend changes. Do not enter a provider key.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
                     SettingsValueRow(title: "Current URL", value: viewModel.currentBackendBaseURLDisplay)
                     SettingsValueRow(title: "Connection", value: viewModel.connectionStateLabel)
+                    SettingsValueRow(title: "Dialogue", value: viewModel.contractStateLabel)
 
                     HStack {
                         Label(viewModel.healthStatus.label, systemImage: healthIcon)
@@ -66,6 +84,12 @@ struct SettingsSheet: View {
 
                 Section("Memory") {
                     Toggle("Memory", isOn: $viewModel.memoryEnabled)
+                    NavigationLink("管理当前角色的长期记忆") {
+                        MemoryManagementView(viewModel: viewModel, manager: viewModel.memoryManagement)
+                    }
+                    Text("关闭记忆不会删除已保存内容；可进入管理页更正或忘记。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Text(viewModel.sessionId)
                         .font(.caption)
                         .foregroundStyle(.secondary)

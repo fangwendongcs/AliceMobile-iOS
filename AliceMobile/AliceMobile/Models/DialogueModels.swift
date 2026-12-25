@@ -38,15 +38,17 @@ struct DialogueRequest: Codable, Equatable {
     var provider: String
     var model: String
     var systemPrompt: String
+    var turnId: String?
     var options: DialogueOptions
 
     init(
         message: String,
         sessionId: String,
         avatarId: String,
-        provider: String = "stub",
-        model: String = "stub",
+        provider: String = "deepseek",
+        model: String = "",
         systemPrompt: String = "",
+        turnId: String? = nil,
         options: DialogueOptions
     ) {
         self.message = message
@@ -55,6 +57,7 @@ struct DialogueRequest: Codable, Equatable {
         self.provider = provider
         self.model = model
         self.systemPrompt = systemPrompt
+        self.turnId = turnId
         self.options = options
     }
 }
@@ -87,6 +90,9 @@ struct DialogueResponse: Codable, Equatable {
     var avatarDirective: AvatarDirective
     var memoryStatus: MemoryStatus
     var ttsStatus: TTSStatus
+    var memoryEvent: DialogueMemoryEvent?
+    var tts: DialogueTTS?
+    var contract: DialogueContract?
 
     init(
         reply: String,
@@ -99,7 +105,10 @@ struct DialogueResponse: Codable, Equatable {
         companionState: CompanionState? = nil,
         avatarDirective: AvatarDirective? = nil,
         memoryStatus: MemoryStatus? = nil,
-        ttsStatus: TTSStatus = .notRequested
+        ttsStatus: TTSStatus = .notRequested,
+        memoryEvent: DialogueMemoryEvent? = nil,
+        tts: DialogueTTS? = nil,
+        contract: DialogueContract? = nil
     ) {
         let resolvedMemoryStatus = memoryStatus ?? MemoryStatus(memory: memory)
         let resolvedAvatarDirective = avatarDirective ?? AvatarDirective(affect: affect)
@@ -121,6 +130,9 @@ struct DialogueResponse: Codable, Equatable {
             memoryStatus: resolvedMemoryStatus
         )
         self.ttsStatus = ttsStatus
+        self.memoryEvent = memoryEvent
+        self.tts = tts
+        self.contract = contract
     }
 
     enum CodingKeys: String, CodingKey {
@@ -131,33 +143,47 @@ struct DialogueResponse: Codable, Equatable {
         case avatarDirective = "avatar_directive"
         case memoryStatus = "memory_status"
         case ttsStatus = "tts_status"
+        case memoryEvent = "memory_event"
+        case tts, contract
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        reply = try container.decodeIfPresent(String.self, forKey: .reply)
-            ?? container.decodeIfPresent(String.self, forKey: .replyText)
+        reply = try container.decodeIfPresent(String.self, forKey: .replyText)
+            ?? container.decodeIfPresent(String.self, forKey: .reply)
             ?? ""
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .replyText, in: container, debugDescription: "Dialogue reply is missing or empty.")
+        }
+        memoryEvent = try container.decodeIfPresent(DialogueMemoryEvent.self, forKey: .memoryEvent)
+        tts = try container.decodeIfPresent(DialogueTTS.self, forKey: .tts)
+        contract = try container.decodeIfPresent(DialogueContract.self, forKey: .contract)
         sources = try container.decodeIfPresent([DialogueSource].self, forKey: .sources) ?? []
-        memory = try container.decodeIfPresent(MemoryState.self, forKey: .memory) ?? .empty()
+        memory = try container.decodeIfPresent(MemoryState.self, forKey: .memory)
+            ?? memoryEvent?.memoryState ?? .empty()
         rag = try container.decodeIfPresent(RagState.self, forKey: .rag) ?? .disabled
         workflow = try container.decodeIfPresent(WorkflowState.self, forKey: .workflow) ?? .disabled
-        meta = try container.decodeIfPresent(DialogueMeta.self, forKey: .meta) ?? DialogueMeta()
+        meta = try container.decodeIfPresent(DialogueMeta.self, forKey: .meta)
+            ?? DialogueMeta(mode: "unknown", orchestration: "unknown", provider: "", model: "")
 
         let decodedAffect = try container.decodeIfPresent(Affect.self, forKey: .affect) ?? Affect()
         let decodedCompanionState = try container.decodeIfPresent(CompanionState.self, forKey: .companionState)
         let decodedAvatarDirective = try container.decodeIfPresent(AvatarDirective.self, forKey: .avatarDirective)
-        let topLevelEmotion = try container.decodeIfPresent(Emotion.self, forKey: .emotion)
+        let topLevelEmotion = try container.decodeIfPresent(DialogueEmotion.self, forKey: .emotion)
         let topLevelTone = try container.decodeIfPresent(AffectTone.self, forKey: .tone)
         memoryStatus = try container.decodeIfPresent(MemoryStatus.self, forKey: .memoryStatus) ?? MemoryStatus(memory: memory)
-        ttsStatus = try container.decodeIfPresent(TTSStatus.self, forKey: .ttsStatus) ?? .notRequested
+        if let tts {
+            ttsStatus = TTSStatus(used: false, status: tts.status)
+        } else {
+            ttsStatus = try container.decodeIfPresent(TTSStatus.self, forKey: .ttsStatus) ?? .notRequested
+        }
 
         let motionSlot = decodedAvatarDirective?.motionSlot ?? decodedAffect.motion.slot
         let motionIntensity = decodedAvatarDirective?.intensity ?? decodedAffect.motion.intensity
         affect = Affect(
-            emotion: topLevelEmotion ?? decodedCompanionState?.emotion ?? decodedAffect.emotion,
-            intensity: decodedAvatarDirective?.intensity ?? decodedAffect.intensity,
+            emotion: topLevelEmotion?.name ?? decodedCompanionState?.emotion ?? decodedAffect.emotion,
+            intensity: topLevelEmotion?.intensity ?? decodedAvatarDirective?.intensity ?? decodedAffect.intensity,
             tone: topLevelTone ?? decodedCompanionState?.tone ?? decodedAffect.tone,
             reason: decodedAffect.reason,
             voice: decodedAffect.voice,
@@ -172,6 +198,16 @@ struct DialogueResponse: Codable, Equatable {
             avatarState: avatarDirective.state,
             memoryStatus: memoryStatus
         )
+        if companionState.avatarState == nil {
+            companionState.avatarState = AvatarState(rawValue: companionState.status) ?? avatarDirective.state
+        }
+        companionState.emotion = companionState.emotion ?? affect.emotion
+        companionState.tone = companionState.tone ?? affect.tone
+        companionState.memoryStatus = companionState.memoryStatus ?? memoryStatus
+        if companionState.isMock == nil, meta.mode != "unknown" {
+            companionState.isMock = meta.isStubResponse
+        }
+
     }
 
     func encode(to encoder: Encoder) throws {
@@ -187,7 +223,62 @@ struct DialogueResponse: Codable, Equatable {
         try container.encode(avatarDirective, forKey: .avatarDirective)
         try container.encode(memoryStatus, forKey: .memoryStatus)
         try container.encode(ttsStatus, forKey: .ttsStatus)
+        try container.encodeIfPresent(memoryEvent, forKey: .memoryEvent)
+        try container.encodeIfPresent(tts, forKey: .tts)
+        try container.encodeIfPresent(contract, forKey: .contract)
     }
+}
+
+private struct DialogueEmotion: Decodable {
+    var name: Emotion
+    var intensity: Double?
+
+    enum CodingKeys: String, CodingKey { case name, intensity }
+
+    init(from decoder: Decoder) throws {
+        if let value = try? decoder.singleValueContainer().decode(String.self) {
+            name = Emotion(rawValue: value) ?? .neutral
+            intensity = nil
+        } else {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(Emotion.self, forKey: .name)
+            intensity = try container.decodeIfPresent(Double.self, forKey: .intensity)
+        }
+    }
+}
+
+struct DialogueMemoryEvent: Codable, Equatable {
+    var shortContextUpdated: Bool
+    var longTermMemoryChanged: Bool
+    var badge: String
+    var status: String
+    var sessionId: String?
+    var avatarId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case shortContextUpdated = "short_context_updated"
+        case longTermMemoryChanged = "long_term_memory_changed"
+        case badge, status
+        case sessionId = "session_id"
+        case avatarId = "avatar_id"
+    }
+
+    var memoryState: MemoryState {
+        MemoryState(used: badge != "off", status: status, sessionId: sessionId, avatarId: avatarId)
+    }
+}
+
+struct DialogueTTS: Codable, Equatable {
+    var status: String
+    var audioURL: String?
+    enum CodingKeys: String, CodingKey { case status; case audioURL = "audio_url" }
+}
+
+struct DialogueContract: Codable, Equatable {
+    var version: String
+    var rendererAgnostic: Bool?
+    var consumer: String?
+    enum CodingKeys: String, CodingKey { case version, consumer; case rendererAgnostic = "renderer_agnostic" }
 }
 
 struct DialogueSource: Codable, Equatable, Identifiable {
@@ -460,6 +551,10 @@ struct AvatarDirective: Codable, Equatable {
     var durationMs: Int?
     var returnTo: AvatarState?
     var source: String
+    var emotion: Emotion?
+    var gesture: String?
+    var gaze: String?
+    var lipSync: String?
 
     init(
         state: AvatarState? = nil,
@@ -467,7 +562,11 @@ struct AvatarDirective: Codable, Equatable {
         intensity: Double = 0,
         durationMs: Int? = nil,
         returnTo: AvatarState? = .idle,
-        source: String = "contract"
+        source: String = "contract",
+        emotion: Emotion? = nil,
+        gesture: String? = nil,
+        gaze: String? = nil,
+        lipSync: String? = nil
     ) {
         self.motionSlot = motionSlot
         self.state = state ?? AvatarStateReducer.state(for: motionSlot)
@@ -475,6 +574,10 @@ struct AvatarDirective: Codable, Equatable {
         self.durationMs = durationMs
         self.returnTo = returnTo
         self.source = source
+        self.emotion = emotion
+        self.gesture = gesture
+        self.gaze = gaze
+        self.lipSync = lipSync
     }
 
     init(affect: Affect, source: String = "derived_from_affect") {
@@ -489,7 +592,8 @@ struct AvatarDirective: Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case state, avatarState, motionSlot, slot, intensity, durationMs, returnTo, source
+        case state, avatarState, motionSlot, slot, intensity, durationMs, returnTo, source, emotion, gesture, gaze
+        case lipSync = "lip_sync"
         case avatarStateSnake = "avatar_state"
         case motionSlotSnake = "motion_slot"
         case durationMsSnake = "duration_ms"
@@ -501,7 +605,7 @@ struct AvatarDirective: Codable, Equatable {
         let motionSlot = try container.decodeIfPresent(MotionSlot.self, forKey: .motionSlot)
             ?? container.decodeIfPresent(MotionSlot.self, forKey: .motionSlotSnake)
             ?? container.decodeIfPresent(MotionSlot.self, forKey: .slot)
-            ?? .idle
+
         let state = try container.decodeIfPresent(AvatarState.self, forKey: .state)
             ?? container.decodeIfPresent(AvatarState.self, forKey: .avatarState)
             ?? container.decodeIfPresent(AvatarState.self, forKey: .avatarStateSnake)
@@ -509,13 +613,17 @@ struct AvatarDirective: Codable, Equatable {
 
         self.init(
             state: state,
-            motionSlot: motionSlot,
+            motionSlot: motionSlot ?? Self.motionSlot(for: state),
             intensity: intensity,
             durationMs: try container.decodeIfPresent(Int.self, forKey: .durationMs)
                 ?? container.decodeIfPresent(Int.self, forKey: .durationMsSnake),
             returnTo: try container.decodeIfPresent(AvatarState.self, forKey: .returnTo)
                 ?? container.decodeIfPresent(AvatarState.self, forKey: .returnToSnake),
-            source: try container.decodeIfPresent(String.self, forKey: .source) ?? "contract"
+            source: try container.decodeIfPresent(String.self, forKey: .source) ?? "contract",
+            emotion: try container.decodeIfPresent(Emotion.self, forKey: .emotion),
+            gesture: try container.decodeIfPresent(String.self, forKey: .gesture),
+            gaze: try container.decodeIfPresent(String.self, forKey: .gaze),
+            lipSync: try container.decodeIfPresent(String.self, forKey: .lipSync)
         )
     }
 
@@ -527,6 +635,19 @@ struct AvatarDirective: Codable, Equatable {
         try container.encodeIfPresent(durationMs, forKey: .durationMsSnake)
         try container.encodeIfPresent(returnTo, forKey: .returnToSnake)
         try container.encode(source, forKey: .source)
+        try container.encodeIfPresent(emotion, forKey: .emotion)
+        try container.encodeIfPresent(gesture, forKey: .gesture)
+        try container.encodeIfPresent(gaze, forKey: .gaze)
+        try container.encodeIfPresent(lipSync, forKey: .lipSync)
+    }
+
+    private static func motionSlot(for state: AvatarState?) -> MotionSlot {
+        switch state {
+        case .speaking: return .speaking
+        case .thinking: return .thinking
+        case .listening: return .listening
+        default: return .idle
+        }
     }
 }
 
@@ -651,6 +772,9 @@ struct DialogueMeta: Codable, Equatable {
     var provider: String
     var model: String
     var note: String?
+    var fallback: DialogueFallback?
+
+    var isStubResponse: Bool { ["ios_mock", "llm_stub", "llm_fallback_stub"].contains(mode) || fallback?.applied == true }
 
     init(
         mode: String = "ios_mock",
@@ -659,7 +783,8 @@ struct DialogueMeta: Codable, Equatable {
         persona: PersonaMeta? = nil,
         provider: String = "stub",
         model: String = "stub",
-        note: String? = nil
+        note: String? = nil,
+        fallback: DialogueFallback? = nil
     ) {
         self.mode = mode
         self.orchestration = orchestration
@@ -668,7 +793,27 @@ struct DialogueMeta: Codable, Equatable {
         self.provider = provider
         self.model = model
         self.note = note
+        self.fallback = fallback
     }
+
+    enum CodingKeys: String, CodingKey { case mode, orchestration, steps, persona, provider, model, note, fallback }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "unknown"
+        orchestration = try container.decodeIfPresent(String.self, forKey: .orchestration) ?? "unknown"
+        steps = try container.decodeIfPresent(StepMeta.self, forKey: .steps)
+        persona = try container.decodeIfPresent(PersonaMeta.self, forKey: .persona)
+        provider = try container.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
+        note = try container.decodeIfPresent(String.self, forKey: .note)
+        fallback = try container.decodeIfPresent(DialogueFallback.self, forKey: .fallback)
+    }
+}
+
+struct DialogueFallback: Codable, Equatable {
+    var applied: Bool
+    var reason: String?
 }
 
 struct StepMeta: Codable, Equatable {

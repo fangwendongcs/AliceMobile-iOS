@@ -1,0 +1,238 @@
+{
+  "schema": "alice.canonical-contracts.v1",
+  "syntheticOnly": true,
+  "dialogueEnvelope": {
+    "ok": true,
+    "data": {
+      "reply_text": "好的，我记下了你喜欢安静的雨声。",
+      "companion_state": "speaking",
+      "emotion": {
+        "name": "warm",
+        "intensity": 0.72
+      },
+      "tone": "encouraging",
+      "avatar_directive": {
+        "state": "speaking",
+        "emotion": "warm",
+        "gesture": "soft_nod",
+        "gaze": "user",
+        "lip_sync": "auto",
+        "intensity": 0.72
+      },
+      "memory_event": {
+        "short_context_updated": true,
+        "long_term_memory_changed": true,
+        "badge": "long_term",
+        "status": "ready",
+        "session_id": "session-canonical-fixture",
+        "avatar_id": "alice"
+      },
+      "tts": {
+        "status": "pending",
+        "audio_url": null
+      },
+      "contract": {
+        "version": "dialogue.v1",
+        "renderer_agnostic": true,
+        "consumer": "web_ios_shared_backend"
+      },
+      "reply": "好的，我记下了你喜欢安静的雨声。",
+      "sources": [],
+      "memory": {
+        "used": true,
+        "status": "ready",
+        "sessionId": "session-canonical-fixture",
+        "avatarId": "alice",
+        "turnCount": 1,
+        "maxTurns": 6,
+        "context": [
+          {
+            "role": "user",
+            "content": "请记住我喜欢安静的雨声。",
+            "at": "2026-12-25 00:00:00"
+          },
+          {
+            "role": "assistant",
+            "content": "好的，我记下了你喜欢安静的雨声。",
+            "at": "2026-12-25 00:00:00"
+          }
+        ],
+        "longTerm": {
+          "used": true,
+          "status": "ready",
+          "count": 1,
+          "items": [
+            {
+              "id": 1,
+              "type": "preference",
+              "scope": "profile",
+              "avatarId": "alice",
+              "sessionId": "session-canonical-fixture",
+              "profileId": "local-user",
+              "content": "我喜欢安静的雨声",
+              "confidence": 0.78,
+              "importance": 0.75,
+              "status": "active",
+              "updatedAt": "2026-12-25 00:00:00",
+              "version": "v1-52d67b41f3c65ef5eb1d40760b36b8d0570a91829a1b76f42deaffec8280c475"
+            }
+          ],
+          "ownership": {
+            "profileId": "local-user",
+            "scope": "profile",
+            "migrationRequired": false
+          }
+        },
+        "longTermWrite": {
+          "stored": true,
+          "status": "ready",
+          "reason": "explicit_memory",
+          "itemId": 1,
+          "type": "preference"
+        }
+      },
+      "rag": {
+        "used": false,
+        "status": "disabled",
+        "passages": []
+      },
+      "workflow": {
+        "used": false,
+        "status": "disabled",
+        "result": null
+      },
+      "affect": {
+        "emotion": "warm",
+        "intensity": 0.72,
+        "tone": "encouraging",
+        "reason": "memory_context",
+        "voice": {
+          "style": "playful_bright",
+          "rate": 1.08,
+          "pitch": 1.16
+        },
+        "motion": {
+          "slot": "happy",
+          "intensity": 0.56
+        }
+      },
+      "meta": {
+        "mode": "llm_only",
+        "orchestration": "agent_pipeline",
+        "steps": {
+          "memory": "ready",
+          "rag": "disabled",
+          "workflow": "disabled"
+        },
+        "persona": {
+          "avatarId": "alice",
+          "personaId": "alice_default",
+          "name": "Alice",
+          "tone": "warm_playful",
+          "voiceStyle": "bright_gentle",
+          "motionStyle": "light",
+          "memoryStrategy": "profile_avatar_scoped_conservative"
+        },
+        "provider": "deepseek",
+        "model": "deepseek-flash",
+        "observedModel": "deepseek-flash",
+        "systemPromptReceived": false,
+        "contract": {
+          "version": "dialogue.v1",
+          "renderer_agnostic": true,
+          "consumer": "web_ios_shared_backend"
+        },
+        "trace": {
+          "requestId": "00000000-0000-4000-8000-000000000001",
+          "orchestrationMs": 12,
+          "llmMs": 30,
+          "durationMs": 42
+        },
+        "turnId": "turn-canonical-fixture-001"
+      }
+    }
+  },
+  "memoryPageEnvelope": {
+    "ok": true,
+    "data": {
+      "sessionId": "session-canonical-fixture",
+      "avatarId": "alice",
+      "longTerm": {
+        "used": true,
+        "status": "ready",
+        "count": 1,
+        "items": [
+          {
+            "id": 1,
+            "type": "preference",
+            "scope": "profile",
+            "avatarId": "alice",
+            "sessionId": "session-canonical-fixture",
+            "profileId": "local-user",
+            "content": "我喜欢安静的雨声",
+            "confidence": 0.78,
+            "importance": 0.75,
+            "status": "active",
+            "updatedAt": "2026-12-25 00:00:00",
+            "version": "v1-52d67b41f3c65ef5eb1d40760b36b8d0570a91829a1b76f42deaffec8280c475"
+          }
+        ],
+        "ownership": {
+          "profileId": "local-user",
+          "scope": "profile",
+          "migrationRequired": false
+        },
+        "totalCount": 1,
+        "nextCursor": null
+      }
+    }
+  },
+  "memoryMutationEnvelope": {
+    "ok": true,
+    "data": {
+      "item": {
+        "id": 1,
+        "type": "preference",
+        "scope": "profile",
+        "avatarId": "alice",
+        "sessionId": "session-canonical-fixture",
+        "profileId": "local-user",
+        "content": "喜欢安静的雨声与温热的清茶",
+        "confidence": 0.78,
+        "importance": 0.75,
+        "status": "active",
+        "updatedAt": "2026-12-25 00:00:00",
+        "version": "v1-590fd7fb6413da520296acf0eccf60675bbf2a113a13d84a4ed625a96d120419"
+      },
+      "historyReset": true,
+      "longTerm": {
+        "used": true,
+        "status": "ready",
+        "count": 1,
+        "items": [
+          {
+            "id": 1,
+            "type": "preference",
+            "scope": "profile",
+            "avatarId": "alice",
+            "sessionId": "session-canonical-fixture",
+            "profileId": "local-user",
+            "content": "喜欢安静的雨声与温热的清茶",
+            "confidence": 0.78,
+            "importance": 0.75,
+            "status": "active",
+            "updatedAt": "2026-12-25 00:00:00",
+            "version": "v1-590fd7fb6413da520296acf0eccf60675bbf2a113a13d84a4ed625a96d120419"
+          }
+        ],
+        "ownership": {
+          "profileId": "local-user",
+          "scope": "profile",
+          "migrationRequired": false
+        },
+        "totalCount": 1,
+        "nextCursor": null
+      }
+    }
+  }
+}

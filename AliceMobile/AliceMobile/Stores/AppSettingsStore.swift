@@ -80,7 +80,14 @@ final class AppSettingsStore: ObservableObject {
     }
 
     @Published var backendBaseURL: String {
-        didSet { defaults.set(backendBaseURL, forKey: Keys.backendBaseURL) }
+        didSet {
+            if Self.containsSensitiveURLComponents(backendBaseURL) {
+                backendBaseURL = ""
+                defaults.removeObject(forKey: Keys.backendBaseURL)
+            } else if backendBaseURL.isEmpty || Self.normalizedURL(from: backendBaseURL) != nil {
+                defaults.set(backendBaseURL, forKey: Keys.backendBaseURL)
+            }
+        }
     }
 
     private let defaults: UserDefaults
@@ -108,7 +115,11 @@ final class AppSettingsStore: ObservableObject {
 
         apiMode = Self.normalizedAPIMode(from: defaults.string(forKey: Keys.apiMode))
 
-        backendBaseURL = defaults.string(forKey: Keys.backendBaseURL) ?? ""
+        let storedBackendURL = defaults.string(forKey: Keys.backendBaseURL) ?? ""
+        backendBaseURL = Self.normalizedURL(from: storedBackendURL) == nil ? "" : storedBackendURL
+        if Self.containsSensitiveURLComponents(storedBackendURL) {
+            defaults.removeObject(forKey: Keys.backendBaseURL)
+        }
 
         if storedSessionId == nil {
             defaults.set(sessionId, forKey: Keys.sessionId)
@@ -131,10 +142,20 @@ final class AppSettingsStore: ObservableObject {
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
             return nil
         }
-        guard scheme == "http" || scheme == "https" else {
+        guard (scheme == "http" || scheme == "https"),
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else {
             return nil
         }
         return url
+    }
+
+    static func containsSensitiveURLComponents(_ value: String) -> Bool {
+        guard let components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return value.contains("@") || value.contains("?") || value.contains("#")
+        }
+        return components.user != nil || components.password != nil || components.query != nil || components.fragment != nil
     }
 
     static func normalizedAPIMode(from rawValue: String?) -> AppAPIMode {
@@ -160,7 +181,7 @@ final class AppSettingsStore: ObservableObject {
             return simulatorLocalhostBaseURL
         case .lan, .remote:
             let trimmed = lanBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return normalizedURL(from: trimmed) == nil ? nil : trimmed
         }
     }
 
