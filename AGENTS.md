@@ -1,29 +1,14 @@
 # AGENTS.md
 
-本文件是 AliceMobile-iOS 后续 Codex / agent 接手项目时必须先读的强约束入口。不要把当前 prompt 当成唯一上下文；项目方向以本文件和 `docs/DOCS_INDEX.md` 链接的长期记忆文档为准。
+本文件提供 AliceMobile-iOS 的项目边界。用户最新明确指令优先；长期文档补充任务上下文，发生冲突时说明差异，不让旧记录覆盖新指令。
 
-## 必读顺序
+## 按任务读取
 
-每次开始任务前，先按顺序阅读：
-
-1. `AGENTS.md`
-2. `docs/DOCS_INDEX.md`
-3. `docs/PROJECT_CONTEXT.md`
-4. `docs/ARCHITECTURE.md`
-5. `docs/CODEX_HANDOFF.md`
-
-按任务需要继续阅读：
-
-- `docs/API_CONTRACT.md`
-- `docs/DEMO_ACCEPTANCE.md`
-- `docs/RIVE_INTEGRATION.md`
-- `docs/UI_STYLE_REFERENCE.md`
-- `docs/mobile-handoff/*`
-- `docs/DECISIONS/*`
+任务明确时先定位相关源码；需要恢复进度时读取 `docs/CODEX_HANDOFF.md` 的相关状态。文档路由只在 `docs/DOCS_INDEX.md` 维护，需要查找时读取对应行，不固定串行加载全部文档。同一会话内容未变化时不重读。已授权的局部可逆修改直接执行，不额外要求设计或计划审批。
 
 ## 项目目标
 
-AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。当前阶段目标是形成可录屏 Demo 闭环：语音优先 Avatar 舞台、Rive / SwiftUI fallback 主线、Mock contract、轻量 Remote `/api/health` 和 `/api/dialogue` 联调。
+AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。当前阶段目标是形成可录屏 Demo 闭环：语音优先 Avatar 舞台、Rive / SwiftUI fallback 主线、Mock contract、Remote `/api/health`、`/api/dialogue` 与 `/api/memory` 共享记忆联调。
 
 它不是 WebView，不是传统聊天 App，不是 Web 3D runtime 移植项目。
 
@@ -34,7 +19,7 @@ AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。当前阶�
 - 当前 Avatar 主线是 Rive renderer + SwiftUI fallback。
 - `RiveRuntime` 已接入；没有正式 `alice_avatar.riv` 时必须继续走 SwiftUI fallback。
 - 本地 Voice Output 使用 iOS `AVSpeechSynthesizer`，不调用后端 `/api/tts`。
-- Backend 模式只接轻量 `/api/health` 和 `/api/dialogue`。
+- Backend 模式接 `/api/health`、`/api/dialogue` 及共享记忆管理 `/api/memory`（分页与单条版本化更正/忘记）。
 - Mock/Localhost/LAN IP、Health Check、Settings、Design Tokens、AvatarRendering 抽象已完成。
 
 ## 允许做的事情
@@ -70,7 +55,9 @@ AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。当前阶�
 
 文档-only 修改可不跑完整 Xcode build，但必须说明未改源码。
 
-源码修改后至少运行：
+源码修改需要编译验证；若下列单元测试已成功编译同一目标，无需再重复独立 build。涉及代码行为时运行受影响的测试；只有实际改动或环境变化才使先前结果失效。
+
+编译命令：
 
 ```sh
 xcodebuild -project AliceMobile/AliceMobile.xcodeproj -scheme AliceMobile -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17' build

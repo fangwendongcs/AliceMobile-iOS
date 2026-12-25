@@ -1,19 +1,20 @@
 # Docs Index
 
-本索引用于后续 agent 快速恢复项目上下文。每次接手任务时先读“必须阅读”，再按任务类型读取参考文档。
+本索引维护按任务读取的文档路由。根目录 AGENTS.md 是执行约束入口，不重复加载已读且未变化的文件。
 
-## 必须阅读
+## 按任务读取
 
-1. `../AGENTS.md`
-   - 强约束入口：允许做什么、禁止做什么、测试和 Git 边界。
-2. `PROJECT_CONTEXT.md`
-   - 产品定位、阶段路线、当前做和不做的范围。
-3. `ARCHITECTURE.md`
-   - SwiftUI、ViewModel、API client、renderer、Voice Output 的职责边界。
-4. `CODEX_HANDOFF.md`
-   - 当前真实状态、近期完成内容、风险、缺失和下一步。
-5. `API_CONTRACT.md`
-   - 当前 iOS 需要消费的后端契约和 fallback 规则。
+| 任务 | 相关文档 |
+| --- | --- |
+| 接续阶段、判断风险或下一步 | `CODEX_HANDOFF.md` 的相关状态 |
+| 产品路线、范围变化 | `PROJECT_CONTEXT.md` |
+| 模块职责或架构变化 | `ARCHITECTURE.md` |
+| API client、decoding、Mock/Remote 契约 | `API_CONTRACT.md` |
+| Rive renderer/fallback | `RIVE_INTEGRATION.md` |
+| UI 样式 | `UI_STYLE_REFERENCE.md` |
+| Demo 验收 | `DEMO_ACCEPTANCE.md` |
+
+没有涉及该模块时不读取对应文档。
 
 ## 常用参考
 

@@ -1,6 +1,6 @@
 # Project Context
 
-最后更新：2026-06-11
+最后更新：2026-12-07
 
 ## 产品定位
 
@@ -18,15 +18,15 @@ AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。它要证�
 - 本地 Voice Output 使用 `AVSpeechSynthesizer` 播放回复。
 - RiveRuntime 可用时走 Rive；正式 `.riv` 缺失时稳定走 SwiftUI fallback。
 - Settings 可展示 connection、backend URL、renderer、Rive asset、memory、Voice Output 状态。
-- Localhost / LAN IP 可用于轻量 Remote `/api/health` 和 `/api/dialogue` 联调。
-- 后端不可用时 App 不崩溃，回退 Mock contract。
+- Localhost / LAN IP 可用于 Remote `/api/health`、`/api/dialogue` 及共享记忆管理 `/api/memory` 联调。
+- 后端不可用时 App 不崩溃，显示可恢复错误；Mock 仅在显式选择时使用。
 
 ## 当前已完成
 
 - SwiftUI 单页原生 App。
 - Alice / Shiro / Wambo 静态角色切换。
 - Mock / Localhost / LAN IP 模式。
-- `AliceAPIClient` 支持 `/api/health`、`/api/dialogue`，并保留 `/api/memory` 解码能力。
+- `AliceAPIClient` 支持 `/api/health`、`/api/dialogue`，以及 `/api/memory` 分页列表和单条版本化更正/忘记；Settings 提供当前角色共享记忆管理入口。该交互实现的逻辑验证与真实跨端验收分别记录。
 - `DialogueResponse` 兼容 `reply/reply_text`、`companion_state`、`avatar_directive`、`memory_status`、`tts_status` 和旧 `affect`。
 - `AvatarRendering` 抽象包含 Rive renderer 与 SwiftUI fallback。
 - `RiveRuntime` 已接入，约定 `alice_avatar.riv` 和 `AliceAvatar` state machine。
@@ -70,7 +70,7 @@ AliceMobile-iOS 是 Alice AI digital companion 的 iOS 原生 Demo。它要证�
 
 目标：和 Web 后端本地运行的 Alice Core 契约对齐，稳定消费 `/api/health` 和 `/api/dialogue`。
 
-状态：已支持 Localhost / LAN IP 配置和 fallback。后续只做轻量联调，不扩大到 RAG / TTS / n8n。
+状态：已支持 Localhost / LAN IP、会话内访问 token 和可见远程错误/后端降级。后续只做轻量联调，不扩大到 RAG / TTS / n8n。
 
 ### Phase 5：VRM 资产审计与 3D 技术验证
 

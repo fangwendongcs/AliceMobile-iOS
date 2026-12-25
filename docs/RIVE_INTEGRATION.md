@@ -2,7 +2,7 @@
 
 AliceMobile-iOS 已通过 Swift Package Manager 接入官方 `rive-ios` package 的 `RiveRuntime` 产品。当前实现保持 mock-first 和 SwiftUI fallback：如果正式 `.riv` 素材缺失，App 仍然可以打开、聊天、切换角色并展示状态。
 
-Rive 只负责表现层。`RiveAvatarStateMachineBridge` 消费 `DialogueResponse.avatarDirective`、`affect.emotion`、`affect.tone` 和当前 `AvatarState`，不参与 Persona、Memory、Emotion 或 Tone 决策。后端不可用时，这些输入来自 mock contract；`.riv` 缺失时同一份状态继续驱动 SwiftUI fallback。
+Rive 只负责表现层。`RiveAvatarStateMachineBridge` 消费 `DialogueResponse.avatarDirective`、`affect.emotion`、`affect.tone` 和当前 `AvatarState`，不参与 Persona、Memory、Emotion 或 Tone 决策。Mock 模式使用本地 mock contract；Remote 失败显示错误而**不静默回退 Mock**；`.riv` 缺失时同一份状态继续驱动 SwiftUI fallback。
 
 ## 资源约定
 
@@ -38,9 +38,9 @@ Code 表定义在 `RiveAvatarStateMachineBridge`。不要在 SwiftUI 页面里�
 
 映射优先级：
 
-1. `/api/dialogue` 返回 `avatar_directive.avatar_state` 时，优先使用该状态。
+1. `/api/dialogue` 返回 `avatar_directive.state`（兼容旧 `avatar_state`）时，优先使用该状态。
 2. 没有 `avatar_directive` 时，从 `affect.motion.slot` 派生 `AvatarState`。
-3. 后端失败时使用 mock contract 的 `avatar_directive`。
+3. Mock 模式使用本地 mock contract 的 `avatar_directive`；Remote 失败不回退 Mock。
 4. Rive asset 缺失或 `RiveRuntime` 不可用时，保持同一份状态并切到 SwiftUI fallback。
 
 ## 未迁移内容

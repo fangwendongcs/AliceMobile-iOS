@@ -8,7 +8,8 @@ AliceMobile-iOS 是 Alice AI digital companion 的独立 iOS 原生 SwiftUI 项�
 - 支持 Alice / Shiro / Wambo 角色切换。
 - 默认 `Mock` 模式，不调用真实后端。
 - 已增加 `Localhost` 和 `LAN IP` 后端模式，可执行 health check。
-- 后端模式当前只接 `/api/health` 和 `/api/dialogue`，失败时回退 Mock contract。
+- 后端模式接 `/api/health`、`/api/dialogue` 及共享记忆管理 `/api/memory`（分页与单条版本化更正/忘记）；**Remote 失败不会静默回退 Mock contract**，仅显示可恢复错误，后端降级会明确标注。
+- 支持在 Settings > Connection 输入仅驻留当前会话内存的后端访问 token（不写入 UserDefaults/Keychain/日志）。
 - 展示 `reply_text/reply`、`emotion`、`tone`、`avatar_state`、Voice Output 和 memory 状态。
 - 支持 iOS 原生 `AVSpeechSynthesizer` 本地语音 fallback，默认开启，可在 Settings 关闭。
 - 已建立 `AliceAPIClient` 骨架，保留 `/api/dialogue` 和 `/api/memory` 的 Codable 契约。
@@ -70,7 +71,7 @@ iOS 不迁移：
 4. 点击 Check 验证 `/api/health`。
 5. 回到聊天页发送消息，App 会调用 `POST /api/dialogue`。
 
-后端不可用时会显示 `disconnected` 并回退 Mock contract，避免 Demo 卡死。App 不提供 API Key 输入框，也不会保存 provider secret。
+后端不可用时会显示 `disconnected` 和明确错误，不会自动转成 Mock；Mock 仅在用户显式选择时启用。App 不保存 provider key，仅允许输入当前会话内存中的后端访问 token。
 
 ## Dialogue Contract
 
@@ -139,5 +140,5 @@ docs/
 1. 补入正式 `alice_avatar.riv`，并用 Xcode / Simulator 验证状态机输入。
 2. 在后端提供移动端友好的 persona/avatar summary API。
 3. 等后端安全代理准备好后，再评估云端 TTS；本阶段不接 `/api/tts`。
-4. 接入 memory list / clear。
+4. 共享记忆管理页已接入逻辑与回环 HTTP 互操作；待补原生 App UI 验收与 ATS 本地网络配置验证。
 5. 继续打磨 Rive 状态机和角色素材管线。
